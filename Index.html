@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kalman Trend-Persistence Lab · BTC/USD Bitstamp (datos reales)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0e14;--bg2:#10141d;--surf:#151a24;--surf2:#1b2130;--line:#242c3d;--ink:#e8ecf4;--mut:#8b94a7;--dim:#5b6478;
+--btc:#f7931a;--btc2:#ffb454;--blue:#38bdf8;--green:#22c55e;--acid:#a3e635;--mag:#e879f9;--red:#ef4444;--amber:#fbbf24;--teal:#2dd4bf;
+--grad:linear-gradient(120deg,#f7931a 0%,#e879f9 45%,#38bdf8 100%)}
+*{box-sizing:border-box;margin:0;padding:0}html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font-family:"Space Grotesk",system-ui,sans-serif;
+background-image:radial-gradient(900px 500px at 85% -10%,rgba(247,147,26,.14),transparent 60%),radial-gradient(800px 500px at -10% 110%,rgba(56,189,248,.12),transparent 60%),radial-gradient(600px 400px at 50% 50%,rgba(232,121,249,.06),transparent 70%);background-attachment:fixed}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.6'/%3E%3C/svg%3E")}
+header{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 22px;background:rgba(11,14,20,.86);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:19px}
+.brand .coin{width:34px;height:34px;border-radius:50%;background:var(--grad);display:grid;place-items:center;color:#0b0e14;font-weight:700;font-size:18px;box-shadow:0 0 22px rgba(247,147,26,.45)}
+.brand small{display:block;font-weight:400;color:var(--mut);font-size:11px;letter-spacing:.6px;text-transform:uppercase}
+.badge{font-family:"IBM Plex Mono",monospace;font-size:11px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surf);color:var(--mut);display:inline-flex;align-items:center;gap:7px}
+.badge .dot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+.badge.live{color:var(--acid);border-color:rgba(163,230,53,.4)}.badge.live .dot{background:var(--acid);box-shadow:0 0 8px var(--acid)}
+.badge.load{color:var(--amber);border-color:rgba(251,191,36,.4)}.badge.load .dot{background:var(--amber);animation:pulse 1s infinite}
+.badge.err{color:var(--red);border-color:rgba(239,68,68,.45)}.badge.err .dot{background:var(--red)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.spacer{flex:1}
+.btn{cursor:pointer;border:1px solid var(--line);background:var(--surf);color:var(--ink);border-radius:10px;padding:8px 13px;font:600 12.5px "Space Grotesk";transition:.16s;display:inline-flex;align-items:center;gap:7px}
+.btn:hover{border-color:var(--btc);color:var(--btc2);transform:translateY(-1px);box-shadow:0 4px 16px rgba(247,147,26,.18)}
+.btn.primary{background:var(--grad);color:#0b0e14;border:none;font-weight:700}.btn.primary:hover{filter:brightness(1.1);color:#0b0e14}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.meta{padding:8px 22px 0;color:var(--dim);font:11px "IBM Plex Mono";max-width:1760px;margin:0 auto}
+.wrap{display:grid;grid-template-columns:288px 1fr;gap:18px;padding:12px 22px 18px;max-width:1760px;margin:0 auto}
+@media(max-width:980px){.wrap{grid-template-columns:1fr}}
+aside{position:sticky;top:76px;align-self:start;max-height:calc(100vh - 96px);overflow-y:auto;background:var(--surf);border:1px solid var(--line);border-radius:16px;padding:16px}
+@media(max-width:980px){aside{position:static;max-height:none}}
+aside h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--btc2);margin:4px 0 12px;display:flex;align-items:center;gap:8px}
+aside h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+.ctl{margin-bottom:13px}.ctl label{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);margin-bottom:5px}
+.ctl label b{color:var(--ink);font-family:"IBM Plex Mono",monospace;font-weight:600}
+input[type=range]{width:100%;-webkit-appearance:none;height:5px;border-radius:3px;background:var(--surf2);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:var(--btc);border:2px solid #0b0e14;box-shadow:0 0 10px rgba(247,147,26,.6);cursor:pointer}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--btc);border:2px solid #0b0e14;cursor:pointer}
+select{width:100%;background:var(--surf2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 9px;font:500 12.5px "Space Grotesk"}
+.tgl{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--mut);margin-bottom:11px;cursor:pointer}
+.tgl input{display:none}.tgl .sw{width:36px;height:20px;border-radius:999px;background:var(--surf2);border:1px solid var(--line);position:relative;transition:.18s;flex:none}
+.tgl .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dim);transition:.18s}
+.tgl input:checked+.sw{background:rgba(163,230,53,.25);border-color:var(--acid)}.tgl input:checked+.sw::after{left:18px;background:var(--acid);box-shadow:0 0 8px var(--acid)}
+main{min-width:0;display:flex;flex-direction:column;gap:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:12px}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:14px;padding:13px 15px;position:relative;overflow:hidden}
+.card::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:var(--grad);opacity:.7}
+.card .k{font-size:10.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--mut)}
+.card .v{font:600 21px "IBM Plex Mono",monospace;margin-top:5px}.card .s{font-size:11px;color:var(--dim);margin-top:2px}
+.v.good{color:var(--acid)}.v.bad{color:var(--red)}.v.btc{color:var(--btc2)}.v.blue{color:var(--blue)}.v.mag{color:var(--mag)}.v.teal{color:var(--teal)}
+.panel{background:var(--surf);border:1px solid var(--line);border-radius:16px;padding:16px}
+.panel h3{font-size:13px;margin-bottom:4px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.panel h3 .tag{font:600 10px "IBM Plex Mono";color:var(--mut);border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+.hint{font-size:11px;color:var(--dim);margin-bottom:10px}
+.chartwrap{position:relative;width:100%;height:520px}
+#chart{width:100%;height:100%;display:block;cursor:crosshair;border-radius:10px}
+#empty{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:rgba(11,14,20,.72);border-radius:10px;padding:24px}
+#empty .ic{font-size:40px}#empty .t{font-weight:700;font-size:16px}#empty .m{color:var(--mut);font-size:12.5px;max-width:440px;line-height:1.6}
+#tip{position:absolute;pointer-events:none;display:none;z-index:5;background:rgba(21,26,36,.96);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font:11.5px "IBM Plex Mono";box-shadow:0 8px 26px rgba(0,0,0,.5);min-width:176px}
+#tip .r{display:flex;justify-content:space-between;gap:14px;margin:2px 0}#tip .r span:first-child{color:var(--mut)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-top:10px}
+.legend i{display:inline-block;width:11px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.grid2{display:grid;grid-template-columns:1fr 1.4fr;gap:16px}@media(max-width:1180px){.grid2{grid-template-columns:1fr}}
+#hazard{width:100%;height:180px;display:block}
+.diag{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:6px}
+.diag .d{background:var(--surf2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.diag .d .k{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.6px}.diag .d .v{font:600 16px "IBM Plex Mono";margin-top:3px}
+.tblwrap{max-height:320px;overflow:auto;border-radius:10px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font:12px "IBM Plex Mono"}
+th{position:sticky;top:0;background:var(--surf2);color:var(--mut);text-align:left;padding:8px 10px;font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;z-index:2}
+td{padding:7px 10px;border-top:1px solid var(--line);white-space:nowrap}tr:hover td{background:rgba(247,147,26,.06)}
+.pos{color:var(--acid)}.neg{color:var(--red)}.open{color:var(--amber)}
+footer{padding:6px 22px 26px;color:var(--dim);font-size:11px;max-width:1760px;margin:0 auto;line-height:1.6}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:var(--bg2)}::-webkit-scrollbar-thumb{background:var(--surf2);border-radius:6px;border:2px solid var(--bg2)}::-webkit-scrollbar-thumb:hover{background:var(--btc)}
+*{scrollbar-width:thin;scrollbar-color:var(--surf2) var(--bg2)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="coin">₿</div><div>Kalman Trend-Persistence Lab<small>BTC/USD · Bitstamp · diario · datos reales</small></div></div>
+  <span class="badge load" id="dataBadge"><span class="dot"></span><span id="dataTxt">CARGANDO…</span></span>
+  <div class="spacer"></div>
+  <button class="btn primary" id="btnFetch">⟳ Recargar datos reales</button>
+  <button class="btn primary" id="btnCal" disabled>⚙ Calibrar MLE</button>
+  <button class="btn" id="btnOOS" disabled>◫ Validar walk-forward</button>
+  <button class="btn" id="btnExportCsv" disabled>⬇ Trades CSV</button>
+  <button class="btn" id="btnExportPng" disabled>⬇ PNG</button>
+  <button class="btn" id="btnRand">⚄ Randomize</button>
+  <button class="btn" id="btnReset">↺ Reset</button>
+</header>
+<div class="meta" id="metaLine">Fuente: API pública de Bitstamp · solo velas diarias cerradas (exclude_current_candle=true). Sin datos sintéticos.</div>
+<div class="wrap">
+<aside>
+  <h2>Filtro (MLE)</h2>
+  <div class="ctl"><label>q nivel (log) <b id="v_ql"></b></label><input type="range" id="ql" min="0.0005" max="0.03" step="0.0005"></div>
+  <div class="ctl"><label>q pendiente (log) <b id="v_qs"></b></label><input type="range" id="qs" min="0.00005" max="0.004" step="0.00005"></div>
+  <div class="ctl"><label>r (R=(r·ATRrel)²) <b id="v_r"></b></label><input type="range" id="r" min="0.2" max="5" step="0.1"></div>
+  <h2>Señal fuerte + confianza</h2>
+  <div class="ctl"><label>Umbral pendiente <b id="v_thr"></b></label><input type="range" id="thr" min="0.0002" max="0.006" step="0.0002"></div>
+  <div class="ctl"><label>t-stat mínima (pend/σ) <b id="v_tstat"></b></label><input type="range" id="tstat" min="0" max="4" step="0.1"></div>
+  <div class="ctl"><label>Confirmación (barras) <b id="v_conf"></b></label><input type="range" id="conf" min="1" max="40" step="1"></div>
+  <label class="tgl">Régimen: SMA200 creciente<input type="checkbox" id="regime"><span class="sw"></span></label>
+  <label class="tgl">Filtro ADX<input type="checkbox" id="adxOn"><span class="sw"></span></label>
+  <div class="ctl"><label>ADX mínimo <b id="v_adx"></b></label><input type="range" id="adx" min="10" max="40" step="1"></div>
+  <h2>Salida por debilitamiento</h2>
+  <div class="ctl"><label>Modo</label><select id="exit"><option value="slope">Pendiente&lt;0 (N barras)</option><option value="trail">Trailing ATR</option><option value="kalman">Close&lt;nivel Kalman</option></select></div>
+  <div class="ctl"><label>Barras pendiente&lt;0 <b id="v_exb"></b></label><input type="range" id="exb" min="1" max="10" step="1"></div>
+  <div class="ctl"><label>Trailing × ATR <b id="v_trail"></b></label><input type="range" id="trail" min="1" max="6" step="0.5"></div>
+  <h2>Persistencia</h2>
+  <div class="ctl"><label>Ventana fallo temprano (días) <b id="v_early"></b></label><input type="range" id="early" min="20" max="120" step="5"></div>
+</aside>
+<main>
+  <div class="cards" id="cards"></div>
+  <div class="panel" id="oosPanel" style="display:none">
+    <h3>Validación walk-forward <span class="tag">filtro MLE en train · decisión en holdout</span></h3>
+    <div class="hint">MLE en el primer 70% y decisión evaluada en el 30% final (ciclo reciente). In-sample vs OOS para medir overfit.</div>
+    <div class="cards" id="oosCards"></div>
+  </div>
+  <div class="panel">
+    <h3>Precio · nivel Kalman · banda ±2σ · señales <span class="tag" id="rangeTag">—</span></h3>
+    <div class="hint">Arrastra para desplazar · rueda para zoom · doble clic restablece. Solo velas cerradas; la vela del día en curso no se usa.</div>
+    <div class="chartwrap"><canvas id="chart"></canvas><div id="tip"></div>
+      <div id="empty"><div class="ic" id="emptyIc">⟳</div><div class="t" id="emptyT">Cargando datos reales…</div><div class="m" id="emptyM">Descargando velas diarias cerradas de BTC/USD desde Bitstamp.</div><button class="btn primary" id="btnRetry" style="display:none">⟳ Reintentar</button></div>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--btc)"></i>Nivel Kalman</span><span><i style="background:var(--blue)"></i>SMA200</span>
+      <span><i style="background:rgba(247,147,26,.35)"></i>Banda ±2σ</span><span><i style="background:var(--mag)"></i>Pendiente (%/día)</span>
+      <span><i style="background:var(--red)"></i>Trailing</span><span><i style="background:var(--green)"></i>Entrada</span><span><i style="background:var(--red)"></i>Salida</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>Diagnósticos del filtro <span class="tag">innovaciones estandarizadas · no usan PnL</span></h3>
+    <div class="hint">NIS≈1 y cobertura≈95% ⇒ varianza bien calibrada. Ljung-Box p&gt;0.05 y ACF(1)≈0 ⇒ innovaciones blancas.</div>
+    <div class="diag" id="diag"></div>
+  </div>
+  <div class="grid2">
+    <div class="panel"><h3>Hazard de terminación <span class="tag">por mes de vida</span></h3>
+      <div class="hint">Riesgo de terminar condicionado a sobrevivir hasta ese mes. El pico inicial = falsos disparos.</div><canvas id="hazard"></canvas></div>
+    <div class="panel"><h3>Operaciones <span class="tag" id="tradeCount">—</span></h3>
+      <div class="hint">Retorno sin fricción (ilustrativo). Give-back = caída desde el máximo de la operación.</div>
+      <div class="tblwrap"><table id="tradesTable"><thead><tr><th>#</th><th>Entrada</th><th>Salida</th><th>PnL%</th><th>Días</th><th>Give-back</th><th>Estado</th></tr></thead><tbody></tbody></table></div></div>
+  </div>
+</main>
+</div>
+<footer>Todos los datos son reales: velas diarias cerradas de BTC/USD (Bitstamp, API pública). Modelo log-precio, estado [nivel, pendiente], R=(r·ATR/close)². Filtro calibrado por MLE sobre innovaciones; decisión por persistencia condicional con holdout. La app no opera en mercado; muestra ~4 ciclos → exploración, no garantía estadística.</footer>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const DEF={ql:.006,qs:.0006,r:1,thr:.0015,tstat:1.5,conf:10,regime:true,adxOn:false,adx:25,exit:"slope",exb:3,trail:3,early:60};
+let cfg={...DEF},DATA=[],view={i0:0,i1:0},hover=-1,drag=null,raf=0,CUR=null,STATUS="load";
+const fmtD=t=>new Date(t).toISOString().slice(0,10);
+/* ---- datos reales: proxy same-origin (Vercel) -> Bitstamp directo. NUNCA sintético ---- */
+async function loadData(){
+  setStatus("load","CARGANDO…");showEmpty("load","Cargando datos reales…","Descargando velas diarias cerradas de BTC/USD desde Bitstamp.");
+  let rows=null,err=null;
+  try{const r=await fetch("/api/ohlc",{cache:"no-store"});if(r.ok){const j=await r.json();if(j&&Array.isArray(j.candles)&&j.candles.length>=300)rows=j.candles;}}catch(e){err=e;}
+  if(!rows){try{rows=await fetchBitstampDirect();}catch(e){err=e;}}
+  if(!rows||rows.length<60){setStatus("err","SIN DATOS");showEmpty("err","No se pudieron obtener datos reales",
+    "No hay conexión con Bitstamp (red/CORS/límite). No se usan datos sintéticos. Despliega en Vercel (proxy /api/ohlc) o Streamlit, o reintenta con conexión.");
+    $("btnRetry").style.display="inline-flex";renderAll();return;}
+  DATA=rows;STATUS="live";$("empty").style.display="none";
+  const last=fmtD(DATA[DATA.length-1].t);
+  $("dataBadge").className="badge live";$("dataTxt").textContent="LIVE Bitstamp · "+DATA.length+" velas cerradas";
+  $("metaLine").textContent=`Fuente: Bitstamp API pública · ${DATA.length} velas diarias cerradas · primera ${fmtD(DATA[0].t)} · última vela cerrada ${last} · actualizado ${new Date().toLocaleTimeString()} · la vela en curso se excluye.`;
+  ["btnCal","btnOOS","btnExportCsv","btnExportPng"].forEach(id=>$(id).disabled=false);
+  setView();renderAll();
+}
+async function fetchBitstampDirect(){
+  const out=[];let end=Math.floor(Date.now()/1000);
+  for(let p=0;p<8;p++){
+    const u=`https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=86400&limit=1000&exclude_current_candle=true&end=${end}`;
+    const r=await fetch(u);if(!r.ok)throw new Error("HTTP "+r.status);
+    const j=await r.json();const rs=(j.data&&j.data.ohlc)||[];if(!rs.length)break;
+    for(const x of rs)out.push({t:+x.timestamp*1000,o:+x.open,h:+x.high,l:+x.low,c:+x.close});
+    end=+rs[0].timestamp-1;if(rs.length<1000)break;
+  }
+  out.sort((a,b)=>a.t-b.t);const s=new Set();return out.filter(x=>!s.has(x.t)&&s.add(x.t));
+}
+function setStatus(kind,txt){$("dataBadge").className="badge "+(kind==="live"?"live":kind==="err"?"err":"load");$("dataTxt").textContent=txt;}
+function showEmpty(kind,t,m){$("empty").style.display="flex";$("emptyIc").textContent=kind==="err"?"⚠":"⟳";$("emptyIc").style.color=kind==="err"?"var(--red)":"var(--amber)";$("emptyT").textContent=t;$("emptyM").textContent=m;$("btnRetry").style.display=kind==="err"?"inline-flex":"none";}
+/* ---- indicadores ---- */
+function indicators(d){const n=d.length,atr=Array(n).fill(NaN),sma=Array(n).fill(NaN),rise=Array(n).fill(false),adx=Array(n).fill(NaN);
+const tr=Array(n).fill(0),pdm=Array(n).fill(0),mdm=Array(n).fill(0);let atrV=0,sum=0;
+for(let i=0;i<n;i++){const pc=i?d[i-1].c:d[i].c;tr[i]=Math.max(d[i].h-d[i].l,Math.abs(d[i].h-pc),Math.abs(d[i].l-pc));const up=d[i].h-(i?d[i-1].h:d[i].h),dn=(i?d[i-1].l:d[i].l)-d[i].l;pdm[i]=(up>dn&&up>0)?up:0;mdm[i]=(dn>up&&dn>0)?dn:0;
+if(i<14){sum+=d[i].c;atrV+=tr[i];if(i===13){atr[i]=atrV/14;sma[i]=sum/14;}}else{atr[i]=(atr[i-1]*13+tr[i])/14;sum+=d[i].c-d[i-14].c;sma[i]=sum/14;}
+if(i>=200){let s=0;for(let k=i-199;k<=i;k++)s+=d[k].c;sma[i]=s/200;rise[i]=sma[i]>sma[i-20];}}
+let str=0,sp=0,sm=0,dxS=0,adxV=0;for(let i=1;i<n;i++){if(i<=14){str+=tr[i];sp+=pdm[i];sm+=mdm[i];}else{str=str-str/14+tr[i];sp=sp-sp/14+pdm[i];sm=sm-sm/14+mdm[i];}
+if(i>=14&&str>0){const pdi=100*sp/str,mdi=100*sm/str,dx=(pdi+mdi)>0?100*Math.abs(pdi-mdi)/(pdi+mdi):0;if(i<28){dxS+=dx;if(i===27){adxV=dxS/14;adx[i]=adxV;}}else{adxV=(adxV*13+dx)/14;adx[i]=adxV;}}}
+return{atr,sma,rise,adx};}
+function kalman(d,ind,p){const n=d.length,lvl=Array(n),slp=Array(n),band=Array(n),slpsd=Array(n),nu=Array(n),S=Array(n);
+let m0=Math.log(d[0].c),m1=0,p00=1,p01=0,p10=0,p11=1;const Ql=p.ql*p.ql,Qs=p.qs*p.qs;let logL=0;
+for(let i=0;i<n;i++){if(i>0){const a=m0+m1,b=m1,q00=p00+p01+p10+p11+Ql,q01=p01+p11,q10=p10+p11,q11=p11+Qs;m0=a;m1=b;p00=q00;p01=q01;p10=q10;p11=q11;}
+const rel=(isFinite(ind.atr[i])&&ind.atr[i]>0)?ind.atr[i]/d[i].c:.02;const R=Math.pow(p.r*rel,2)||1e-6;const Sv=p00+R,inn=Math.log(d[i].c)-m0;
+nu[i]=inn;S[i]=Sv;logL+=-0.5*(Math.log(2*Math.PI*Sv)+inn*inn/Sv);
+const K0=p00/Sv,K1=p10/Sv;m0+=K0*inn;m1+=K1*inn;const a00=p00-K0*p00,a01=p01-K0*p01,a10=p10-K1*p00,a11=p11-K1*p01;p00=a00;p11=a11;p01=p10=(a01+a10)/2;
+lvl[i]=m0;slp[i]=m1;band[i]=2*Math.sqrt(Math.max(p00,0));slpsd[i]=Math.sqrt(Math.max(p11,1e-12));}
+return{lvl,slp,band,slpsd,nu,S,logL};}
+function diagnostics(k){const n=k.nu.length,e=[];for(let i=20;i<n;i++)if(isFinite(k.S[i])&&k.S[i]>0)e.push(k.nu[i]/Math.sqrt(k.S[i]));
+const m=e.length;if(!m)return{nis:NaN,cov:NaN,acf1:NaN,lbP:NaN,n:0};
+const nis=e.reduce((a,x)=>a+x*x,0)/m;let cov=0;for(let i=20;i<n;i++)if(Math.abs(k.nu[i])<=2*Math.sqrt(k.S[i]))cov++;cov/=(n-20);
+const mean=e.reduce((a,x)=>a+x,0)/m;let acf1=0,vr=0;for(let i=0;i<m;i++){vr+=(e[i]-mean)**2;if(i)acf1+=(e[i]-mean)*(e[i-1]-mean);}acf1/=vr||1;
+let Q=0;const H=10;for(let l=1;l<=H;l++){let c=0;for(let i=l;i<m;i++)c+=(e[i]-mean)*(e[i-l]-mean);const rho=c/(vr||1);Q+=rho*rho/(m-l);}Q*=m*(m+2);
+return{nis,cov:100*cov,acf1,lbQ:Q,lbP:chi2sf(Q,H),n:m};}
+function chi2sf(x,k){const a=k/2,z=x/2;if(z<=0)return 1;let g;if(z<a+1){let s=1/a,t=s;for(let n=1;n<200;n++){t*=z/(a+n);s+=t;if(Math.abs(t)<Math.abs(s)*1e-10)break;}g=s*Math.exp(-z+a*Math.log(z)-lgamma(a));return 1-g;}
+let b=z+1-a,c=1e30,d=1/b,h=d;for(let i=1;i<200;i++){const an=-i*(i-a);b+=2;d=an*d+b;if(Math.abs(d)<1e-30)d=1e-30;c=b+an/c;if(Math.abs(c)<1e-30)c=1e-30;d=1/d;const del=d*c;h*=del;if(Math.abs(del-1)<1e-10)break;}return Math.exp(-z+a*Math.log(z)-lgamma(a))*h;}
+function lgamma(x){const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,.001208650973866179,-.000005395239384953];let y=x,t=x+5.5;t-=(x+.5)*Math.log(t);let s=1.000000000190015;for(let j=0;j<6;j++)s+=c[j]/++y;return -t+Math.log(2.5066282746310005*s/x);}
+function nelderMead(f,x0,step,itmax){const n=3;let sim=[x0.slice()];for(let i=0;i<n;i++){const p=x0.slice();p[i]+=step[i];sim.push(p);}let fv=sim.map(f);
+for(let it=0;it<itmax;it++){const ord=fv.map((v,i)=>[v,i]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);sim=ord.map(i=>sim[i]);fv=ord.map(x=>x[0]);if(Math.abs(fv[n]-fv[0])<1e-7)break;
+const cen=[0,0,0];for(let i=0;i<n;i++)for(let j=0;j<n;j++)cen[j]+=sim[i][j]/n;const xr=cen.map((c,j)=>c+(c-sim[n][j])),fr=f(xr);
+if(fr<fv[0]){const xe=cen.map((c,j)=>c+2*(c-sim[n][j])),fe=f(xe);if(fe<fr){sim[n]=xe;fv[n]=fe;}else{sim[n]=xr;fv[n]=fr;}}
+else if(fr<fv[n-1]){sim[n]=xr;fv[n]=fr;}else{const xc=cen.map((c,j)=>c+0.5*(sim[n][j]-c)),fc=f(xc);if(fc<fv[n]){sim[n]=xc;fv[n]=fc;}else{for(let i=1;i<=n;i++){sim[i]=sim[i].map((v,j)=>sim[0][j]+0.5*(v-sim[0][j]));fv[i]=f(sim[i]);}}}}
+const bi=fv.indexOf(Math.min(...fv));return{x:sim[bi],f:fv[bi]};}
+function calibrateMLE(d,ind,i0,i1){const sub=[],indSub={atr:[]};for(let i=i0;i<=i1;i++){sub.push({c:d[i].c});indSub.atr.push((isFinite(ind.atr[i])&&ind.atr[i]>0)?ind.atr[i]:d[i].c*.02);}
+const obj=lp=>{const p={ql:Math.exp(lp[0]),qs:Math.exp(lp[1]),r:Math.exp(lp[2])};if(p.ql<1e-4||p.ql>.05||p.qs<1e-5||p.qs>.01||p.r<.2||p.r>5)return 1e12;return -kalman(sub,indSub,p).logL;};
+const starts=[[.006,.0006,1],[.01,.001,1.5],[.003,.0003,.8],[.015,.002,2]];let best=null;
+for(const s of starts){const r=nelderMead(obj,s.map(Math.log),[.4,.4,.3],220);if(!best||r.f<best.f)best=r;}
+return{p:{ql:Math.exp(best.x[0]),qs:Math.exp(best.x[1]),r:Math.exp(best.x[2])},logL:-best.f};}
+function signals(d,ind,kf,cfg){const tr=[];let inPos=false,eI=0,peak=0,run=0,neg=0,tl=NaN;
+for(let i=1;i<d.length;i++){const s=kf.slp[i],ts=s/kf.slpsd[i];const regOk=!cfg.regime||(isFinite(ind.sma[i])&&ind.rise[i]&&d[i].c>ind.sma[i]);const adxOk=!cfg.adxOn||(isFinite(ind.adx[i])&&ind.adx[i]>=cfg.adx);
+if(!inPos){run=(s>cfg.thr&&ts>=cfg.tstat&&regOk&&adxOk)?run+1:0;if(run>=cfg.conf){inPos=true;eI=i;peak=d[i].c;neg=0;tl=d[i].c-cfg.trail*ind.atr[i];}}
+else{peak=Math.max(peak,d[i].c);if(isFinite(ind.atr[i]))tl=Math.max(tl,peak-cfg.trail*ind.atr[i]);neg=(s<0)?neg+1:0;
+let ex=cfg.exit==="slope"?neg>=cfg.exb:cfg.exit==="trail"?(isFinite(tl)&&d[i].c<tl):d[i].c<Math.exp(kf.lvl[i]);
+if(ex){tr.push(mk(d,eI,i,peak,false,cfg));inPos=false;run=0;}}}
+if(inPos)tr.push(mk(d,eI,d.length-1,peak,true,cfg));return tr;}
+function mk(d,eI,xI,peak,open,cfg){const ep=d[eI].c,xp=d[xI].c,pnl=(xp/ep-1)*100,dur=Math.round((d[xI].t-d[eI].t)/86400000);return{eI,xI,ep,xp,pnl,dur,gb:peak>0?(peak-xp)/peak*100:0,open,early:dur<=cfg.early&&pnl<0};}
+function stats(tr){const cl=tr.filter(t=>!t.open);const wins=cl.filter(t=>t.pnl>0).length,early=cl.filter(t=>t.early).length;const durs=cl.map(t=>t.dur).sort((a,b)=>a-b);const med=durs.length?durs[Math.floor(durs.length/2)]:0;
+const s30=cl.filter(t=>t.dur>=30),s180=s30.filter(t=>t.dur>=180);const pers=s30.length?100*s180.length/s30.length:0;const gb=cl.length?cl.reduce((a,t)=>a+t.gb,0)/cl.length:0;const ret=tr.reduce((a,t)=>a*(1+t.pnl/100),1);
+const haz=Array(12).fill(0);for(let b=0;b<12;b++){const lo=b*30,hi=(b+1)*30,risk=cl.filter(t=>t.dur>=lo).length,ev=cl.filter(t=>t.dur>=lo&&t.dur<hi).length;haz[b]=risk?ev/risk:0;}
+return{n:tr.length,wr:cl.length?100*wins/cl.length:0,early:cl.length?100*early/cl.length:0,med,pers,gb,ret:(ret-1)*100,haz};}
+/* ---- render ---- */
+const chart=$("chart"),ctx=chart.getContext("2d"),hz=$("hazard"),hctx=hz.getContext("2d"),DPR=Math.min(window.devicePixelRatio||1,2);
+function sizeC(cv){const r=cv.getBoundingClientRect();cv.width=Math.max(1,r.width*DPR);cv.height=Math.max(1,r.height*DPR);}
+function compute(){const ind=indicators(DATA),kf=kalman(DATA,ind,cfg),tr=signals(DATA,ind,kf,cfg);return{ind,kf,tr,st:stats(tr),diag:diagnostics(kf)};}
+function renderAll(){
+  if(DATA.length<60){$("cards").innerHTML=["Señales","Win rate","Fallo temprano","Mediana vida","P(≥180d|≥30d)","Give-back","Retorno"].map(k=>`<div class="card"><div class="k">${k}</div><div class="v">—</div><div class="s">sin datos reales</div></div>`).join("");
+    $("diag").innerHTML="";$("tradesTable").querySelector("tbody").innerHTML="";$("tradeCount").textContent="—";$("rangeTag").textContent="—";sizeC(chart);ctx.clearRect(0,0,chart.width,chart.height);sizeC(hz);hctx.clearRect(0,0,hz.width,hz.height);return;}
+  CUR=compute();renderCards(CUR.st);renderDiag(CUR.diag);renderTable(CUR.tr);drawChart();drawHazard(CUR.st.haz);
+  $("rangeTag").textContent=`${fmtD(DATA[view.i0].t)} → ${fmtD(DATA[view.i1].t)} · ${view.i1-view.i0+1} barras`;$("tradeCount").textContent=CUR.tr.length+" señales";}
+function renderCards(s){const c=[["Señales",s.n,"btc",""],["Win rate",s.wr.toFixed(1)+"%",s.wr>=60?"good":"bad",""],["Fallo temprano",s.early.toFixed(1)+"%",s.early<=25?"good":"bad","≤"+cfg.early+"d y pérdida"],["Mediana vida",s.med+"d","blue",""],["P(≥180d|≥30d)",s.pers.toFixed(0)+"%","mag","persistencia"],["Give-back",s.gb.toFixed(1)+"%",s.gb<=30?"good":"bad","desde máx"],["Retorno",s.ret.toFixed(0)+"%","btc","sin fricción"]];
+$("cards").innerHTML=c.map(x=>`<div class="card"><div class="k">${x[0]}</div><div class="v ${x[2]}">${x[1]}</div><div class="s">${x[3]}</div></div>`).join("");}
+function renderDiag(d){const c=[["NIS (≈1)",d.nis.toFixed(2),Math.abs(d.nis-1)<.25?"good":"bad"],["Cobertura ±2σ",d.cov.toFixed(1)+"%",Math.abs(d.cov-95)<4?"good":"bad"],["Ljung-Box p",d.lbP.toFixed(3),d.lbP>.05?"good":"bad"],["ACF(1)",d.acf1.toFixed(2),Math.abs(d.acf1)<.1?"good":"bad"],["log-L",CUR.kf.logL.toFixed(0),"teal"],["n innov.",d.n,"blue"]];
+$("diag").innerHTML=c.map(x=>`<div class="d"><div class="k">${x[0]}</div><div class="v ${x[2]}">${x[1]}</div></div>`).join("");}
+function renderTable(tr){$("tradesTable").querySelector("tbody").innerHTML=tr.map((t,i)=>`<tr><td>${i+1}</td><td>${fmtD(DATA[t.eI].t)}</td><td>${t.open?"—":fmtD(DATA[t.xI].t)}</td><td class="${t.pnl>=0?"pos":"neg"}">${t.pnl>=0?"+":""}${t.pnl.toFixed(1)}</td><td>${t.dur}</td><td>${t.gb.toFixed(1)}%</td><td class="${t.open?"open":(t.early?"neg":"pos")}">${t.open?"abierta":(t.early?"fallo temprano":"persistió")}</td></tr>`).join("");}
+function drawChart(){sizeC(chart);const W=chart.width,H=chart.height;ctx.clearRect(0,0,W,H);const{ind,kf,tr}=CUR,i0=view.i0,i1=view.i1,n=i1-i0+1;
+const padL=64*DPR,padR=14*DPR,padT=12*DPR,mainH=H*.66,slpT=mainH+26*DPR,slpH=H-slpT-24*DPR,pw=W-padL-padR,x=i=>padL+(i-i0+.5)*pw/n;
+let mn=1/0,mx=-1/0;for(let i=i0;i<=i1;i++){mn=Math.min(mn,DATA[i].l,Math.exp(kf.lvl[i]-kf.band[i]));mx=Math.max(mx,DATA[i].h,Math.exp(kf.lvl[i]+kf.band[i]));if(isFinite(ind.sma[i])){mn=Math.min(mn,ind.sma[i]);mx=Math.max(mx,ind.sma[i]);}}
+const pd=(mx-mn)*.06;mn-=pd;mx+=pd;const y=v=>padT+(mx-v)/(mx-mn)*mainH;
+ctx.font=(10*DPR)+"px 'IBM Plex Mono'";ctx.fillStyle="#5b6478";ctx.strokeStyle="#1b2130";ctx.lineWidth=DPR;
+for(let g=0;g<=5;g++){const v=mn+(mx-mn)*g/5,yy=y(v);ctx.beginPath();ctx.moveTo(padL,yy);ctx.lineTo(W-padR,yy);ctx.stroke();ctx.fillText(v>=1000?(v/1000).toFixed(1)+"k":v.toFixed(v<10?2:0),6*DPR,yy+3*DPR);}
+ctx.beginPath();for(let i=i0;i<=i1;i++){const xx=x(i),yy=y(Math.exp(kf.lvl[i]+kf.band[i]));i===i0?ctx.moveTo(xx,yy):ctx.lineTo(xx,yy);}for(let i=i1;i>=i0;i--)ctx.lineTo(x(i),y(Math.exp(kf.lvl[i]-kf.band[i])));ctx.closePath();ctx.fillStyle="rgba(247,147,26,.14)";ctx.fill();
+ctx.strokeStyle="#38bdf8";ctx.lineWidth=1.4*DPR;ctx.beginPath();let st=false;for(let i=i0;i<=i1;i++){if(!isFinite(ind.sma[i]))continue;const xx=x(i),yy=y(ind.sma[i]);st?ctx.lineTo(xx,yy):(ctx.moveTo(xx,yy),st=true);}ctx.stroke();
+const cw=Math.max(DPR,pw/n*.62);for(let i=i0;i<=i1;i++){const d=DATA[i],col=d.c>=d.o?"#22c55e":"#ef4444";ctx.strokeStyle=col;ctx.lineWidth=DPR;ctx.beginPath();ctx.moveTo(x(i),y(d.h));ctx.lineTo(x(i),y(d.l));ctx.stroke();ctx.fillStyle=col;const yo=y(d.o),yc=y(d.c);ctx.fillRect(x(i)-cw/2,Math.min(yo,yc),cw,Math.max(DPR,Math.abs(yc-yo)));}
+ctx.strokeStyle="#f7931a";ctx.lineWidth=2*DPR;ctx.beginPath();for(let i=i0;i<=i1;i++){const xx=x(i),yy=y(Math.exp(kf.lvl[i]));i===i0?ctx.moveTo(xx,yy):ctx.lineTo(xx,yy);}ctx.stroke();
+if(cfg.exit==="trail"){ctx.setLineDash([5*DPR,4*DPR]);ctx.strokeStyle="#ef4444";ctx.lineWidth=1.2*DPR;for(const t of tr){let pk=DATA[t.eI].c,tl=pk-cfg.trail*ind.atr[t.eI];ctx.beginPath();let s2=false;for(let i=t.eI;i<=t.xI;i++){if(i<i0||i>i1)continue;pk=Math.max(pk,DATA[i].c);if(isFinite(ind.atr[i]))tl=Math.max(tl,pk-cfg.trail*ind.atr[i]);const xx=x(i),yy=y(tl);s2?ctx.lineTo(xx,yy):(ctx.moveTo(xx,yy),s2=true);}ctx.stroke();}ctx.setLineDash([]);}
+for(const t of tr){if(t.eI>=i0&&t.eI<=i1){ctx.fillStyle="#22c55e";ctx.beginPath();ctx.moveTo(x(t.eI),y(DATA[t.eI].l)+16*DPR);ctx.lineTo(x(t.eI)-6*DPR,y(DATA[t.eI].l)+27*DPR);ctx.lineTo(x(t.eI)+6*DPR,y(DATA[t.eI].l)+27*DPR);ctx.closePath();ctx.fill();}
+if(!t.open&&t.xI>=i0&&t.xI<=i1){ctx.fillStyle="#ef4444";ctx.beginPath();ctx.moveTo(x(t.xI),y(DATA[t.xI].h)-16*DPR);ctx.lineTo(x(t.xI)-6*DPR,y(DATA[t.xI].h)-27*DPR);ctx.lineTo(x(t.xI)+6*DPR,y(DATA[t.xI].h)-27*DPR);ctx.closePath();ctx.fill();}}
+let smn=1/0,smx=-1/0;for(let i=i0;i<=i1;i++){smn=Math.min(smn,kf.slp[i]);smx=Math.max(smx,kf.slp[i]);}smn=Math.min(smn,-cfg.thr*1.2);smx=Math.max(smx,cfg.thr*1.6);const sp=(smx-smn)*.1;smn-=sp;smx+=sp;const sy=v=>slpT+(smx-v)/(smx-smn)*slpH;
+ctx.strokeStyle="#1b2130";ctx.beginPath();ctx.moveTo(padL,slpT);ctx.lineTo(W-padR,slpT);ctx.stroke();
+ctx.strokeStyle="rgba(232,121,249,.5)";ctx.setLineDash([4*DPR,4*DPR]);ctx.beginPath();ctx.moveTo(padL,sy(cfg.thr));ctx.lineTo(W-padR,sy(cfg.thr));ctx.stroke();ctx.strokeStyle="#5b6478";ctx.beginPath();ctx.moveTo(padL,sy(0));ctx.lineTo(W-padR,sy(0));ctx.stroke();ctx.setLineDash([]);
+ctx.strokeStyle="#e879f9";ctx.lineWidth=1.6*DPR;ctx.beginPath();for(let i=i0;i<=i1;i++){const xx=x(i),yy=sy(kf.slp[i]);i===i0?ctx.moveTo(xx,yy):ctx.lineTo(xx,yy);}ctx.stroke();
+ctx.fillStyle="#8b94a7";ctx.fillText("pendiente "+(cfg.thr*100).toFixed(2)+"%/d",padL+4*DPR,slpT+12*DPR);
+ctx.fillStyle="#5b6478";const step=Math.max(1,Math.round(n/6));for(let i=i0;i<=i1;i+=step)ctx.fillText(fmtD(DATA[i].t),x(i)-30*DPR,H-6*DPR);
+if(hover>=i0&&hover<=i1){ctx.strokeStyle="rgba(232,236,244,.25)";ctx.lineWidth=DPR;ctx.beginPath();ctx.moveTo(x(hover),padT);ctx.lineTo(x(hover),H-24*DPR);ctx.stroke();}}
+function drawHazard(haz){sizeC(hz);const W=hz.width,H=hz.height;hctx.clearRect(0,0,W,H);const padL=34*DPR,padB=22*DPR,padT=8*DPR,pw=W-padL-8*DPR,ph=H-padT-padB,mx=Math.max(...haz,.01),bw=pw/haz.length;hctx.font=(9*DPR)+"px 'IBM Plex Mono'";
+haz.forEach((v,i)=>{const h=v/mx*ph,xx=padL+i*bw+bw*.16,yy=padT+ph-h,g=hctx.createLinearGradient(0,yy,0,padT+ph);g.addColorStop(0,i<2?"#ef4444":"#f7931a");g.addColorStop(1,i<2?"rgba(239,68,68,.25)":"rgba(56,189,248,.3)");hctx.fillStyle=g;hctx.fillRect(xx,yy,bw*.68,h);hctx.fillStyle="#8b94a7";hctx.fillText("m"+(i+1),xx,H-8*DPR);if(v>0){hctx.fillStyle="#e8ecf4";hctx.fillText((v*100).toFixed(0)+"%",xx,yy-4*DPR);}});
+hctx.strokeStyle="#242c3d";hctx.beginPath();hctx.moveTo(padL,padT+ph);hctx.lineTo(W-8*DPR,padT+ph);hctx.stroke();}
+function idxE(e){const r=chart.getBoundingClientRect();return Math.round(view.i0+(e.clientX-r.left)/r.width*(view.i1-view.i0));}
+chart.addEventListener("wheel",e=>{if(DATA.length<60)return;e.preventDefault();const c=idxE(e),span=view.i1-view.i0,f=e.deltaY>0?1.2:.83,ns=Math.max(40,Math.min(DATA.length-1,Math.round(span*f)));let a=c-Math.round((c-view.i0)*ns/span),b=a+ns;a=Math.max(0,a);b=Math.min(DATA.length-1,b);if(b-a<40)return;view={i0:a,i1:b};sched();},{passive:false});
+chart.addEventListener("mousedown",e=>{if(DATA.length<60)return;drag={x:e.clientX,i0:view.i0,i1:view.i1};});window.addEventListener("mouseup",()=>drag=null);
+window.addEventListener("mousemove",e=>{if(!drag)return;const r=chart.getBoundingClientRect(),dB=Math.round((drag.x-e.clientX)/r.width*(drag.i1-drag.i0));let a=drag.i0+dB,b=drag.i1+dB;const span=drag.i1-drag.i0;if(a<0){a=0;b=span;}if(b>DATA.length-1){b=DATA.length-1;a=b-span;}view={i0:a,i1:b};sched();});
+chart.addEventListener("mousemove",e=>{if(DATA.length<60||!CUR)return;hover=idxE(e);const t=$("tip");if(hover>=0&&hover<DATA.length){const d=DATA[hover],k=CUR.kf;t.style.display="block";const r=chart.getBoundingClientRect();t.style.left=Math.min(e.clientX-r.left+16,r.width-196)+"px";t.style.top=Math.max(8,e.clientY-r.top-10)+"px";
+t.innerHTML=`<div class="r"><span>fecha</span><span>${fmtD(d.t)}</span></div><div class="r"><span>close</span><span>$${d.c.toLocaleString("en-US",{maximumFractionDigits:0})}</span></div><div class="r"><span>nivel K</span><span>$${Math.exp(k.lvl[hover]).toLocaleString("en-US",{maximumFractionDigits:0})}</span></div><div class="r"><span>pendiente</span><span>${(k.slp[hover]*100).toFixed(2)}%/d</span></div><div class="r"><span>t-stat</span><span>${(k.slp[hover]/k.slpsd[hover]).toFixed(2)}</span></div>`;sched();}});
+chart.addEventListener("mouseleave",()=>{hover=-1;$("tip").style.display="none";sched();});chart.addEventListener("dblclick",()=>{if(DATA.length<60)return;setView();sched();});
+function setView(){const n=DATA.length;view={i0:Math.max(0,n-1200),i1:n-1};}
+function sched(){if(raf)return;raf=requestAnimationFrame(()=>{raf=0;if(CUR&&DATA.length>=60)drawChart();});}
+window.addEventListener("resize",()=>{if(CUR&&DATA.length>=60){drawChart();drawHazard(CUR.st.haz);}else renderAll();});
+const MAP={ql:"ql",qs:"qs",r:"r",thr:"thr",tstat:"tstat",conf:"conf",adx:"adx",exb:"exb",trail:"trail",early:"early"};
+function syncUI(){for(const k in MAP)$(MAP[k]).value=cfg[k];$("regime").checked=cfg.regime;$("adxOn").checked=cfg.adxOn;$("exit").value=cfg.exit;
+$("v_ql").textContent=cfg.ql.toFixed(4);$("v_qs").textContent=cfg.qs.toFixed(5);$("v_r").textContent=cfg.r.toFixed(1);$("v_thr").textContent=(cfg.thr*100).toFixed(2)+"%/d";$("v_tstat").textContent=cfg.tstat.toFixed(1);$("v_conf").textContent=cfg.conf;$("v_adx").textContent=cfg.adx;$("v_exb").textContent=cfg.exb;$("v_trail").textContent=cfg.trail.toFixed(1);$("v_early").textContent=cfg.early+"d";}
+function bind(){for(const k in MAP)$(MAP[k]).addEventListener("input",e=>{cfg[k]=+e.target.value;syncUI();renderAll();});
+$("regime").addEventListener("change",e=>{cfg.regime=e.target.checked;renderAll();});$("adxOn").addEventListener("change",e=>{cfg.adxOn=e.target.checked;renderAll();});$("exit").addEventListener("change",e=>{cfg.exit=e.target.value;renderAll();});
+$("btnReset").addEventListener("click",()=>{cfg={...DEF};syncUI();renderAll();});
+$("btnRand").addEventListener("click",()=>{cfg.ql=+(0.002+Math.random()*.012).toFixed(4);cfg.qs=+(0.0002+Math.random()*.0018).toFixed(5);cfg.r=+(0.5+Math.random()*2.5).toFixed(1);cfg.thr=+(0.0006+Math.random()*.003).toFixed(4);cfg.conf=3+Math.floor(Math.random()*20);cfg.trail=+(1.5+Math.random()*3).toFixed(1);syncUI();renderAll();});
+$("btnFetch").addEventListener("click",loadData);$("btnRetry").addEventListener("click",loadData);
+$("btnCal").addEventListener("click",()=>{if(DATA.length<60)return;const b=$("btnCal");b.disabled=true;b.textContent="⚙ calibrando…";setTimeout(()=>{const ind=indicators(DATA);const r=calibrateMLE(DATA,ind,0,DATA.length-1);cfg.ql=+r.p.ql.toFixed(5);cfg.qs=+r.p.qs.toFixed(5);cfg.r=+r.p.r.toFixed(2);syncUI();renderAll();b.disabled=false;b.textContent="⚙ Calibrar MLE";},30);});
+$("btnOOS").addEventListener("click",()=>{if(DATA.length<60)return;const b=$("btnOOS");b.disabled=true;b.textContent="◫ validando…";setTimeout(()=>{const n=DATA.length,split=Math.floor(n*.7),ind=indicators(DATA);const r=calibrateMLE(DATA,ind,0,split);const kf=kalman(DATA,ind,r.p);const tr=signals(DATA,ind,kf,cfg);const hs=stats(tr.filter(t=>t.eI>=split)),fs=stats(tr);
+$("oosPanel").style.display="block";const c=[["Filtro MLE train",`q=${r.p.ql.toFixed(4)}/${r.p.qs.toFixed(5)}/r=${r.p.r.toFixed(2)}`,"teal",""],["OOS señales",hs.n,"btc","holdout 30%"],["OOS fallo temprano",hs.early.toFixed(1)+"%",hs.early<=25?"good":"bad","vs IS "+fs.early.toFixed(1)+"%"],["OOS P(≥180d|≥30d)",hs.pers.toFixed(0)+"%","mag","vs IS "+fs.pers.toFixed(0)+"%"],["OOS give-back",hs.gb.toFixed(1)+"%",hs.gb<=30?"good":"bad","vs IS "+fs.gb.toFixed(1)+"%"],["OOS retorno",hs.ret.toFixed(0)+"%","btc","sin fricción"]];
+$("oosCards").innerHTML=c.map(x=>`<div class="card"><div class="k">${x[0]}</div><div class="v ${x[2]}" style="font-size:${String(x[1]).length>14?12:21}px">${x[1]}</div><div class="s">${x[3]}</div></div>`).join("");b.disabled=false;b.textContent="◫ Validar walk-forward";},30);});
+$("btnExportCsv").addEventListener("click",()=>{if(!CUR)return;const rows=[["entry","exit","entry_price","exit_price","pnl_pct","days","giveback_pct","status"]];CUR.tr.forEach(t=>rows.push([fmtD(DATA[t.eI].t),t.open?"":fmtD(DATA[t.xI].t),t.ep.toFixed(2),t.xp.toFixed(2),t.pnl.toFixed(2),t.dur,t.gb.toFixed(2),t.open?"open":(t.early?"early_fail":"persisted")]));dl("kalman_trades.csv",rows.map(r=>r.join(",")).join("\n"),"text/csv");});
+$("btnExportPng").addEventListener("click",()=>{const a=document.createElement("a");a.download="kalman_chart.png";a.href=chart.toDataURL("image/png");a.click();});}
+function dl(n,t,m){const b=new Blob([t],{type:m}),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=n;a.click();URL.revokeObjectURL(a.href);}
+syncUI();bind();renderAll();loadData();
+</script>
+</body>
+</html>

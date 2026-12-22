@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": { "api/ohlc.js": { "maxDuration": 30 } },
+  "headers": [
+    { "source": "/api/ohlc", "headers": [ { "key": "Cache-Control", "value": "s-maxage=3600, stale-while-revalidate=600" } ] }
+  ]
+}
