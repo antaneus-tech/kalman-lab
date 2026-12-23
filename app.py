@@ -54,6 +54,10 @@ def cards(items):
         for k, v, c, s in items) + "</div>", unsafe_allow_html=True)
 
 
+def fmt(v, spec=".2f", dash="—"):
+    return format(v, spec) if v is not None and np.isfinite(v) else dash
+
+
 st.title("₿ Kalman Trend-Persistence Lab")
 
 
@@ -62,12 +66,19 @@ def load_real():
     return E.fetch_bitstamp()
 
 
-@st.cache_data(show_spinner="Ajustando escala y ejecutando sistema…", max_entries=24)
-def compute(payload: str, cfg_json: str):
-    df = pd.read_json(payload, orient="split")
-    df.index = pd.to_datetime(df.index)
-    cfg = json.loads(cfg_json)
-    return E.build(df, cfg)
+@st.cache_data(show_spinner="Calibrando escala de los filtros…", max_entries=32)
+def cached_filters(_df: pd.DataFrame, fkey: str):
+    return E.filter_stack(_df, json.loads(fkey))
+
+
+@st.cache_data(show_spinner="Ejecutando sistema…", max_entries=48)
+def cached_decision(_df: pd.DataFrame, _F: dict, dkey: str):
+    cfg = json.loads(dkey)
+    L = E.layers(_df, _F, cfg)
+    S = E.run_system(_df, L, cfg)
+    km = E.km_hazard(S["trades"])
+    M = E.signal_metrics(S["trades"], S["episodes"], km, L, S["start"])
+    return L, S, km, M
 
 
 with st.sidebar:
@@ -142,6 +153,7 @@ with st.sidebar:
         rng0 = a.date_input("Desde", df.index[max(0, len(df) - 1095)].date())
         rng1 = b.date_input("Hasta", df.index[-1].date())
     if st.button("↺ Reset parámetros"):
+        st.query_params.clear()
         for kk in list(st.session_state.keys()):
             del st.session_state[kk]
         st.rerun()
@@ -158,11 +170,10 @@ cfg.update(q_mu_f=q_mu_f, q_beta_f=q_beta_f, r_f=r_f, auto_f=auto_f,
            regime_on=regime_on, adx_on=adx_on, adx_min=adx_min,
            commission=commission, slippage=slippage)
 
-B = compute(df.to_json(orient="split", date_format="iso"), json.dumps(cfg, sort_keys=True))
-L, S = B["L"], B["S"]
-df_f, ds_s = B["diag_f"], B["diag_s"]
-km = E.km_hazard(S["trades"])
-M = E.signal_metrics(S["trades"], S["episodes"], km, L, S["start"])
+fkey = json.dumps({k: cfg[k] for k in E.FILTER_KEYS}, sort_keys=True)
+F = cached_filters(df, fkey)
+L, S, km, M = cached_decision(df, F, json.dumps(cfg, sort_keys=True))
+df_f, ds_s = F["diag_f"], F["diag_s"]
 cost = commission + slippage
 eq = E.equity_from_pos(S["pos"], df.c.values, cost)
 perf = E.perf_stats(eq[S["start"]:], df.index[S["start"]:], S["pos"][S["start"]:])
@@ -178,7 +189,7 @@ bad_scale = [n for n, dg in (("rápido", df_f), ("lento", ds_s))
              if np.isfinite(dg["nis"]) and abs(dg["nis"] - 1) > 0.3]
 if bad_scale:
     st.markdown(f'<div class="warn">Escala fuera de objetivo en el filtro {" y ".join(bad_scale)}: '
-                f'NIS rápido {df_f["nis"]:.2f}, lento {ds_s["nis"]:.2f}. Activa la calibración por NIS para '
+                f'NIS rápido {fmt(df_f["nis"])}, lento {fmt(ds_s["nis"])}. Activa la calibración por NIS para '
                 f'que la banda ±2σ vuelva a cubrir ≈95%.</div>', unsafe_allow_html=True)
 
 flat_days = int((df.index[-1] - S["flat_since"]).days) if S["flat_since"] is not None else 0
@@ -247,6 +258,8 @@ fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.035,
 
 
 def spans(flags, idx):
+    if len(idx) == 0:
+        return []
     v = np.asarray(flags, dtype=int)
     e = np.diff(np.concatenate([[0], v, [0]]))
     return [(idx[a], idx[min(b, len(idx) - 1)])
@@ -331,7 +344,7 @@ fig.update_yaxes(range=[0, 1], row=3, col=1)
 
 if S["flat_since"] is not None and not S["pos"][-1] and x0 <= S["flat_since"] <= x1:
     fig.add_vline(x=S["flat_since"], line_color="#fbbf24", line_dash="dot", row=1, col=1)
-    fig.add_annotation(x=S["flat_since"], y=yhi, yref="y", row=1, col=1,
+    fig.add_annotation(x=S["flat_since"], y=0.98, yref="y domain", row=1, col=1,
                        text=f"plano desde {S['flat_since'].date()} · {flat_days}d",
                        showarrow=False, font=dict(color="#fbbf24", size=11),
                        bgcolor="rgba(21,26,36,.85)", borderpad=4, xanchor="left")
@@ -360,25 +373,25 @@ st.subheader("Diagnósticos por filtro")
 f1, f2 = st.columns(2)
 with f1:
     st.caption(f"Filtro RÁPIDO · q nivel {q_mu_f:.4f} · q pendiente {q_beta_f:.5f} · "
-               f"r efectiva {B['r_f']:.2f}" + (" (calibrada por NIS)" if auto_f else " (manual)"))
+               f"r efectiva {F['r_f']:.2f}" + (" (calibrada por NIS)" if auto_f else " (manual)"))
     cards([
-        ("NIS (≈1)", f'{df_f["nis"]:.2f}', "good" if abs(df_f["nis"] - 1) < .25 else "bad", "escala"),
-        ("Cobertura ±2σ", f'{df_f["coverage"]:.1f}%', "good" if abs(df_f["coverage"] - 95) < 5 else "bad", "media"),
-        ("ACF(1)", f'{df_f["acf1"]:.2f}', "good" if abs(df_f["acf1"]) < .15 else "bad", "blancura"),
-        ("Ljung–Box p", f'{df_f["lbP"]:.3f}', "good" if df_f["lbP"] > .05 else "bad", "Q(10)"),
-        ("Cobertura vol alta", f'{df_f["cov_high"]:.1f}%', "amber", "tercil superior"),
-        ("Obs. atenuadas", f'{df_f["downweighted"]:.1f}%', "teal", "peso <0.9"),
+        ("NIS (≈1)", fmt(df_f["nis"]), "good" if abs(df_f["nis"] - 1) < .25 else "bad", "escala"),
+        ("Cobertura ±2σ", fmt(df_f["coverage"], ".1f") + "%", "good" if abs(df_f["coverage"] - 95) < 5 else "bad", "media"),
+        ("ACF(1)", fmt(df_f["acf1"]), "good" if abs(df_f["acf1"]) < .15 else "bad", "blancura"),
+        ("Ljung–Box p", fmt(df_f["lbP"], ".3f"), "good" if df_f["lbP"] > .05 else "bad", "Q(10)"),
+        ("Cobertura vol alta", fmt(df_f["cov_high"], ".1f") + "%", "amber", "tercil superior"),
+        ("Obs. atenuadas", fmt(df_f["downweighted"], ".1f") + "%", "teal", "peso <0.9"),
     ])
 with f2:
     st.caption(f"Filtro LENTO · q nivel {q_mu_s:.4f} · q pendiente {q_beta_s:.6f} · "
-               f"r efectiva {B['r_s']:.2f}" + (" (calibrada por NIS)" if auto_s else " (manual)"))
+               f"r efectiva {F['r_s']:.2f}" + (" (calibrada por NIS)" if auto_s else " (manual)"))
     cards([
-        ("NIS (≈1)", f'{ds_s["nis"]:.2f}', "good" if abs(ds_s["nis"] - 1) < .25 else "bad", "escala"),
-        ("Cobertura ±2σ", f'{ds_s["coverage"]:.1f}%', "good" if abs(ds_s["coverage"] - 95) < 5 else "bad", "media"),
-        ("ACF(1)", f'{ds_s["acf1"]:.2f}', "good" if abs(ds_s["acf1"]) < .15 else "bad", "blancura"),
-        ("Ljung–Box p", f'{ds_s["lbP"]:.3f}', "good" if ds_s["lbP"] > .05 else "bad", "Q(10)"),
-        ("Cobertura vol alta", f'{ds_s["cov_high"]:.1f}%', "amber", "tercil superior"),
-        ("Obs. atenuadas", f'{ds_s["downweighted"]:.1f}%', "teal", "peso <0.9"),
+        ("NIS (≈1)", fmt(ds_s["nis"]), "good" if abs(ds_s["nis"] - 1) < .25 else "bad", "escala"),
+        ("Cobertura ±2σ", fmt(ds_s["coverage"], ".1f") + "%", "good" if abs(ds_s["coverage"] - 95) < 5 else "bad", "media"),
+        ("ACF(1)", fmt(ds_s["acf1"]), "good" if abs(ds_s["acf1"]) < .15 else "bad", "blancura"),
+        ("Ljung–Box p", fmt(ds_s["lbP"], ".3f"), "good" if ds_s["lbP"] > .05 else "bad", "Q(10)"),
+        ("Cobertura vol alta", fmt(ds_s["cov_high"], ".1f") + "%", "amber", "tercil superior"),
+        ("Obs. atenuadas", fmt(ds_s["downweighted"], ".1f") + "%", "teal", "peso <0.9"),
     ])
 
 c1, c2 = st.columns([1, 1.35])
@@ -410,8 +423,9 @@ with c2:
     d1, d2, d3 = st.columns(3)
     d1.download_button("⬇ Intentos CSV", tdf.to_csv(index=False), "intentos.csv", "text/csv")
     d2.download_button("⬇ Episodios CSV", edf.to_csv(index=False), "episodios.csv", "text/csv")
-    d3.download_button("⬇ Config JSON", json.dumps({**cfg, "r_f_efectiva": B["r_f"], "r_s_efectiva": B["r_s"]},
-                                                  indent=2, default=str), "config.json", "application/json")
+    d3.download_button("⬇ Config JSON",
+                       json.dumps({**cfg, "r_f_efectiva": F["r_f"], "r_s_efectiva": F["r_s"]},
+                                  indent=2, default=str), "config.json", "application/json")
 
 st.subheader("Benchmarks (misma ventana y fricción)")
 bdf = bench.copy()
