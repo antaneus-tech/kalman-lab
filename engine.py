@@ -1,9 +1,9 @@
 """
-Motor cuantitativo — Kalman Trend-Persistence Lab (dos escalas reales)
-Filtro RÁPIDO  -> timing de entrada (retroceso + reanudación).
-Filtro LENTO   -> permiso de régimen y salida estructural.
-La banda (q) la fija la intención estratégica; la escala (r) se calibra por NIS=1.
-Salida estructural sobre la pendiente lenta + red de drawdown ancha. Stop inicial intrabar gap-aware.
+Motor cuantitativo — Kalman Trend-Persistence Lab
+Filtro RÁPIDO -> timing (retroceso + reanudación). Filtro LENTO -> permiso y salida estructural.
+Banda (q) fijada por intención estratégica; escala (r) calibrada por NIS=1.
+Protección de beneficio: tolerancia de drawdown que se estrecha al acumular ganancia (profit-lock),
+con disparo intrabar y relleno gap-aware. Stop inicial fijo intrabar.
 Datos: solo velas diarias cerradas reales de Bitstamp. Sin datos sintéticos.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ DEFAULTS = dict(
     slope_thr=0.0005, confirm=1, cooldown=15,
     exit_window=180, exit_pers=0.45, exit_bars=8, min_hold=25, regime_exit=True,
     stop_on=True, stop_pct=0.10, stop_intrabar=True,
-    dd_on=True, dd_pct=0.35,
+    dd_on=True, dd_base=0.35, dd_floor=0.18, lock_start=0.50, lock_full=3.00, dd_intrabar=True,
     trail_on=False, trail_mult=6.0,
     regime_on=True, adx_on=False, adx_min=25,
     commission=0.001, slippage=0.0005,
@@ -39,7 +39,7 @@ def fetch_bitstamp(pages: int = 10) -> pd.DataFrame:
         resp = requests.get(
             "https://www.bitstamp.net/api/v2/ohlc/btcusd/",
             params=dict(step=86400, limit=1000, exclude_current_candle="true", end=end),
-            headers={"User-Agent": "kalman-lab/4.1"}, timeout=25,
+            headers={"User-Agent": "kalman-lab/5.0"}, timeout=25,
         )
         resp.raise_for_status()
         rows = resp.json()["data"]["ohlc"]
@@ -126,8 +126,7 @@ def kalman(z: np.ndarray, vol: np.ndarray, q_mu: float, q_beta: float,
     return dict(lvl=lvl, slp=slp, band=band, nu=nu, S=S, w=wt, logL=float(logL))
 
 
-def fit_scale(z: np.ndarray, vol: np.ndarray, q_mu: float, q_beta: float,
-              dof: float, target: float = 1.0, iters: int = 20) -> dict:
+def fit_scale(z, vol, q_mu, q_beta, dof, target=1.0, iters=20) -> dict:
     lo, hi = BOUNDS["r"]
 
     def nis(rr):
@@ -155,9 +154,9 @@ def diagnostics(k: dict, vol: np.ndarray, burn: int = WARMUP) -> dict:
     e = nu / np.sqrt(S)
     m = len(e)
     if m < 40:
-        return dict(nis=float("nan"), coverage=float("nan"), acf1=0.0, lbP=float("nan"),
-                    inflation=1.0, n=m, downweighted=0.0,
-                    cov_low=float("nan"), cov_high=float("nan"))
+        nan = float("nan")
+        return dict(nis=nan, coverage=nan, acf1=0.0, lbP=nan, inflation=1.0, n=m,
+                    downweighted=0.0, cov_low=nan, cov_high=nan, runs_z=nan)
     inside = np.abs(nu) <= 2 * np.sqrt(S)
     ec = e - e.mean()
     vr = float(ec @ ec)
@@ -168,6 +167,15 @@ def diagnostics(k: dict, vol: np.ndarray, burn: int = WARMUP) -> dict:
         Q += rho * rho / (m - lag)
     Q *= m * (m + 2)
     rho = float(np.clip(acf1, -0.95, 0.95))
+    sg = np.sign(e)
+    runs = 1 + int(np.sum(sg[1:] != sg[:-1]))
+    npos = int(np.sum(sg > 0)); nneg = m - npos
+    if npos > 0 and nneg > 0:
+        mu_r = 1 + 2 * npos * nneg / m
+        var_r = (2 * npos * nneg * (2 * npos * nneg - m)) / (m * m * (m - 1))
+        runs_z = (runs - mu_r) / np.sqrt(var_r) if var_r > 0 else 0.0
+    else:
+        runs_z = 0.0
     v = vol[burn:]
     q33, q66 = np.nanquantile(v, [1 / 3, 2 / 3])
     lo, hi = v <= q33, v >= q66
@@ -176,7 +184,8 @@ def diagnostics(k: dict, vol: np.ndarray, burn: int = WARMUP) -> dict:
                 inflation=float(np.sqrt((1 + rho) / (1 - rho))), n=m,
                 downweighted=float(np.mean(k["w"][burn:] < 0.9) * 100),
                 cov_low=float(inside[lo].mean() * 100) if lo.any() else float("nan"),
-                cov_high=float(inside[hi].mean() * 100) if hi.any() else float("nan"))
+                cov_high=float(inside[hi].mean() * 100) if hi.any() else float("nan"),
+                runs_z=float(runs_z))
 
 
 def adx_wilder(df: pd.DataFrame, n: int = 14) -> pd.Series:
@@ -202,7 +211,7 @@ def filter_stack(df: pd.DataFrame, cfg: dict) -> dict:
     kf = kalman(z, vol, cfg["q_mu_f"], cfg["q_beta_f"], r_f, dof)
     ks = kalman(z, vol, cfg["q_mu_s"], cfg["q_beta_s"], r_s, dof)
     return dict(kf=kf, ks=ks, diag_f=diagnostics(kf, vol), diag_s=diagnostics(ks, vol),
-                r_f=r_f, r_s=r_s, fit_f=fit_f, fit_s=fit_s, sigma=sigma.values)
+                r_f=r_f, r_s=r_s, fit_f=fit_f, fit_s=fit_s, sigma=sigma)
 
 
 def layers(df: pd.DataFrame, F: dict, cfg: dict) -> pd.DataFrame:
@@ -232,6 +241,16 @@ def layers(df: pd.DataFrame, F: dict, cfg: dict) -> pd.DataFrame:
                              slp_s=ks["slp"], lvl_s=ks["lvl"], band_s=ks["band"]))
 
 
+def dd_tolerance(gain: float, cfg: dict) -> float:
+    base, floor = float(cfg["dd_base"]), float(cfg["dd_floor"])
+    lo, hi = float(cfg["lock_start"]), float(cfg["lock_full"])
+    if hi <= lo:
+        return floor if gain >= hi else base
+    f = (gain - lo) / (hi - lo)
+    f = 0.0 if f < 0 else (1.0 if f > 1 else f)
+    return base - (base - floor) * f
+
+
 def run_system(df: pd.DataFrame, L: pd.DataFrame, cfg: dict) -> dict:
     o, l, c = df.o.values, df.l.values, df.c.values
     n = len(df)
@@ -239,13 +258,14 @@ def run_system(df: pd.DataFrame, L: pd.DataFrame, cfg: dict) -> dict:
     slp_f, slp_s = L.slp_f.values, L.slp_s.values
     pers_exit, regime = L.pers_exit.values, L.regime.values
     atr = (atr_wilder(df) if cfg["trail_on"] else pd.Series(np.nan, index=df.index)).values
-    start = max(WARMUP, int(cfg["perm_window"]), int(cfg["exit_window"]))
-    start = min(start, n - 2)
+    start = min(max(WARMUP, int(cfg["perm_window"]), int(cfg["exit_window"])), n - 2)
     cost = cfg["commission"] + cfg["slippage"]
     pos = np.zeros(n, dtype=int)
+    lock_line = np.full(n, np.nan)
     trades = []
     in_pos = False
-    eI = 0; peak = 0.0; run = 0; weak = 0; held = 0; tl = np.nan; stop_px = np.nan; cool = 0
+    eI = 0; entry_px = 0.0; peak = 0.0; run = 0; weak = 0; held = 0
+    tl = np.nan; stop_px = np.nan; cool = 0
 
     for i in range(start, n):
         if not in_pos:
@@ -255,16 +275,20 @@ def run_system(df: pd.DataFrame, L: pd.DataFrame, cfg: dict) -> dict:
                     and slp_f[i] > cfg["slope_thr"] and slp_s[i] > 0)
             run = run + 1 if gate else 0
             if run >= int(cfg["confirm"]) and cool == 0:
-                in_pos = True; eI = i; peak = c[i]; weak = 0; held = 0
+                in_pos = True; eI = i; entry_px = c[i]; peak = c[i]; weak = 0; held = 0
                 stop_px = c[i] * (1 - cfg["stop_pct"])
                 tl = (c[i] - cfg["trail_mult"] * atr[i]
                       if cfg["trail_on"] and np.isfinite(atr[i]) else np.nan)
                 pos[i] = 1
+                lock_line[i] = peak * (1 - dd_tolerance(0.0, cfg))
             continue
 
         pos[i] = 1
         held += 1
         peak = max(peak, c[i])
+        tol = dd_tolerance(peak / entry_px - 1.0, cfg)
+        dd_px = peak * (1 - tol)
+        lock_line[i] = dd_px
         if cfg["trail_on"] and np.isfinite(atr[i]):
             cand = peak - cfg["trail_mult"] * atr[i]
             tl = cand if not np.isfinite(tl) else max(tl, cand)
@@ -279,25 +303,29 @@ def run_system(df: pd.DataFrame, L: pd.DataFrame, cfg: dict) -> dict:
             if trig:
                 reason = "stop_inicial"
                 xp = min(stop_px, o[i]) if cfg["stop_intrabar"] else c[i]
-        if reason is None and cfg["dd_on"] and c[i] <= peak * (1 - cfg["dd_pct"]):
-            reason, xp = "dd_maximo", c[i]
+        if reason is None and cfg["dd_on"]:
+            trig = (l[i] <= dd_px) if cfg["dd_intrabar"] else (c[i] <= dd_px)
+            if trig:
+                reason = "profit_lock" if tol < cfg["dd_base"] - 1e-9 else "dd_maximo"
+                xp = (min(dd_px, o[i]) if cfg["dd_intrabar"] else c[i])
         if reason is None and cfg["trail_on"] and np.isfinite(tl) and c[i] < tl:
             reason, xp = "trailing_atr", c[i]
         if reason is None and held >= int(cfg["min_hold"]) and weak >= int(cfg["exit_bars"]):
             reason, xp = "estructural", c[i]
         if reason:
-            trades.append(_mk(df, eI, i, peak, False, reason, cost, cfg, xp))
+            trades.append(_mk(df, eI, i, peak, False, reason, cost, cfg, xp, tol))
             pos[i] = 0
             in_pos = False; run = 0; weak = 0; held = 0; cool = int(cfg["cooldown"])
 
     if in_pos:
-        trades.append(_mk(df, eI, n - 1, peak, True, "abierta", cost, cfg, c[n - 1]))
+        trades.append(_mk(df, eI, n - 1, peak, True, "abierta", cost, cfg,
+                          c[n - 1], dd_tolerance(peak / entry_px - 1.0, cfg)))
     flat_since = trades[-1]["exit"] if trades and not trades[-1]["open"] else None
     return dict(trades=trades, episodes=_episodes(df, trades, cfg), pos=pos, start=start,
-                flat_since=flat_since, permission_now=bool(perm[-1]))
+                flat_since=flat_since, permission_now=bool(perm[-1]), lock_line=lock_line)
 
 
-def _mk(df, eI, xI, peak, is_open, reason, cost, cfg, xp):
+def _mk(df, eI, xI, peak, is_open, reason, cost, cfg, xp, tol):
     ep, xp = float(df.c.iloc[eI]), float(xp)
     gross = xp / ep - 1
     net = (xp * (1 - cost)) / (ep * (1 + cost)) - 1
@@ -306,6 +334,7 @@ def _mk(df, eI, xI, peak, is_open, reason, cost, cfg, xp):
                 eI=eI, xI=xI, ep=ep, xp=xp, peak=float(peak),
                 gross=100 * gross, net=100 * net, dur=dur,
                 giveback=100 * (peak - xp) / peak if peak > 0 else 0.0,
+                max_gain=100 * (peak / ep - 1), tol=100 * tol,
                 open=is_open, reason=reason,
                 early=(dur <= cfg["early_window"] and gross < 0))
 
@@ -338,9 +367,10 @@ def _episodes(df, trades, cfg):
         for t in g:
             eq *= (1 + t["net"] / 100)
         end_ts = last["exit"] if last["exit"] is not None else df.index[-1]
+        bh = df.c.loc[end_ts] / first["ep"] - 1
         out.append(dict(start=first["entry"], end=last["exit"], attempts=len(g),
                         dur=int((end_ts - first["entry"]).days), net=100 * (eq - 1),
-                        peak=peak, end_px=last["xp"],
+                        peak=peak, end_px=last["xp"], bh=100 * bh,
                         giveback=100 * (peak - last["xp"]) / peak if peak > 0 else 0.0,
                         capture=_capture(first["ep"], peak, last["xp"]), open=last["open"]))
     return out
@@ -404,6 +434,7 @@ def signal_metrics(trades, episodes, km, L, start) -> dict:
         ep_median_dur=int(np.median([e["dur"] for e in ep_cl])) if ep_cl else 0,
         ep_giveback=float(np.mean([e["giveback"] for e in ep_cl])) if ep_cl else 0.0,
         ep_capture=float(np.median(caps)) if caps else float("nan"),
+        ep_vs_bh=float(np.median([e["net"] - e["bh"] for e in ep_cl])) if ep_cl else float("nan"),
         p180_given30=km["p180_given30"], censored=km["censored"],
         permission_pct=100 * float(L.permission.values[start:].mean()), reasons=reasons,
     )
@@ -419,11 +450,14 @@ def equity_from_pos(pos: np.ndarray, close: np.ndarray, cost: float) -> np.ndarr
 
 def perf_stats(eq: np.ndarray, dates, pos: np.ndarray) -> dict:
     if len(eq) < 2:
-        return dict(total=0.0, cagr=0.0, maxdd=0.0, exposure=0.0)
+        return dict(total=0.0, cagr=0.0, maxdd=0.0, exposure=0.0, sharpe=0.0)
     yrs = max((dates[-1] - dates[0]).days / 365.25, 1e-9)
     peak = np.maximum.accumulate(eq)
+    r = np.diff(eq) / eq[:-1]
+    sharpe = float(np.mean(r) / np.std(r) * np.sqrt(365)) if np.std(r) > 0 else 0.0
     return dict(total=100 * (eq[-1] - 1), cagr=100 * (eq[-1] ** (1 / yrs) - 1),
-                maxdd=100 * float((eq / peak - 1).min()), exposure=100 * float(np.mean(pos)))
+                maxdd=100 * float((eq / peak - 1).min()), exposure=100 * float(np.mean(pos)),
+                sharpe=sharpe)
 
 
 def benchmarks(df: pd.DataFrame, start: int, cost: float) -> pd.DataFrame:
