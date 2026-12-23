@@ -1,11 +1,12 @@
 """
-Motor cuantitativo — Kalman Trend-Persistence Lab
-Capa 1 (estimador): Kalman robusto [nivel, pendiente] en log-precio, R_t con volatilidad Yang-Zhang/EWMA.
-Capa 2 (régimen):   persistencia de ventana larga (fracción de días con pendiente>0) + régimen SMA200/ADX.
-Capa 3 (decisión):  entrada con histéresis exigente; salida ESTRUCTURAL por debilitamiento de persistencia.
-                    Redes opcionales: stop inicial fijo, trailing ATR, DD máximo.
-MLE es referencia de escala de ruido, nunca configuración operativa.
-Datos: exclusivamente velas diarias cerradas reales de Bitstamp. Sin datos sintéticos.
+Motor cuantitativo — Kalman Trend-Persistence Lab (Camino 1)
+Permiso (lento):  persistencia de ventana larga + régimen SMA200/ADX  -> solo habilita operar.
+Timing (rápido):  entrada en RETROCESO dentro del permiso, con reanudación al alza.
+Salida:           debilitamiento estructural en ventana CORTA + red de drawdown máximo.
+Riesgo de entrada: stop inicial fijo, disparo intrabar con relleno realista (gap-aware).
+Sin gate de t-stat: con innovaciones autocorrelacionadas no es interpretable.
+MLE = referencia de escala de ruido, nunca configuración operativa.
+Datos: solo velas diarias cerradas reales de Bitstamp. Sin datos sintéticos.
 """
 from __future__ import annotations
 import datetime as dt
@@ -18,12 +19,14 @@ BOUNDS = {"q_mu": (1e-4, 0.05), "q_beta": (1e-5, 0.01), "r": (0.2, 5.0)}
 DEFAULTS = dict(
     q_mu=0.005, q_beta=0.0003, r=1.0,
     vol_mode="yang_zhang", vol_window=20, ewma_lambda=0.94, robust_dof=4.0,
-    pers_window=360, entry_pers=0.65, perm_pers=0.60,
-    slope_thr=0.0015, tstat_min=1.5, confirm=10,
-    exit_bars=5, cooldown=20, regime_exit=True,
-    stop_on=True, stop_pct=0.10,
+    perm_window=360, regime_pers=0.60,
+    exit_window=90, exit_pers=0.45,
+    pb_lookback=40, pb_min=0.03, pb_max=0.14,
+    slope_thr=0.0005, confirm=1, cooldown=15,
+    exit_bars=5, regime_exit=True,
+    stop_on=True, stop_pct=0.10, stop_intrabar=True,
+    dd_on=True, dd_pct=0.25,
     trail_on=False, trail_mult=5.0,
-    dd_on=False, dd_pct=0.25,
     regime_on=True, adx_on=False, adx_min=25,
     commission=0.001, slippage=0.0005,
     episode_gap=120, early_window=60,
@@ -36,7 +39,7 @@ def fetch_bitstamp(pages: int = 10) -> pd.DataFrame:
         resp = requests.get(
             "https://www.bitstamp.net/api/v2/ohlc/btcusd/",
             params=dict(step=86400, limit=1000, exclude_current_candle="true", end=end),
-            headers={"User-Agent": "kalman-lab/2.0"}, timeout=25,
+            headers={"User-Agent": "kalman-lab/3.0"}, timeout=25,
         )
         resp.raise_for_status()
         rows = resp.json()["data"]["ohlc"]
@@ -62,22 +65,18 @@ def atr_wilder(df: pd.DataFrame, n: int = 14) -> pd.Series:
 
 def vol_yang_zhang(df: pd.DataFrame, n: int = 20) -> pd.Series:
     pc = df.c.shift(1)
-    ro = np.log(df.o / pc)
-    rc = np.log(df.c / pc)
+    ro, rc = np.log(df.o / pc), np.log(df.c / pc)
     rs = (np.log(df.h / df.c) * np.log(df.h / df.o)
           + np.log(df.l / df.c) * np.log(df.l / df.o))
-    vo = ro.rolling(n).var(ddof=1)
-    vc = rc.rolling(n).var(ddof=1)
-    vrs = rs.rolling(n).mean()
     k = 0.34 / (1.34 + (n + 1) / (n - 1))
-    var = vo + k * vc + (1 - k) * vrs
+    var = ro.rolling(n).var(ddof=1) + k * rc.rolling(n).var(ddof=1) \
+        + (1 - k) * rs.rolling(n).mean()
     return np.sqrt(var.clip(lower=1e-12))
 
 
 def vol_ewma(df: pd.DataFrame, lam: float = 0.94) -> pd.Series:
     r = np.log(df.c / df.c.shift(1))
-    var = (r * r).ewm(alpha=1 - lam, adjust=False).mean()
-    return np.sqrt(var.clip(lower=1e-12))
+    return np.sqrt((r * r).ewm(alpha=1 - lam, adjust=False).mean().clip(lower=1e-12))
 
 
 def volatility(df: pd.DataFrame, cfg: dict) -> pd.Series:
@@ -94,10 +93,8 @@ def robust_kalman(df: pd.DataFrame, sigma: pd.Series, cfg: dict) -> dict:
     z = np.log(df.c.values)
     vol = np.asarray(sigma, dtype=float)
     n = len(z)
-    Ql = cfg["q_mu"] ** 2
-    Qs = cfg["q_beta"] ** 2
-    r = cfg["r"]
-    dof = float(cfg["robust_dof"])
+    Ql, Qs = cfg["q_mu"] ** 2, cfg["q_beta"] ** 2
+    r, dof = cfg["r"], float(cfg["robust_dof"])
     m0, m1 = z[0], 0.0
     p00, p01, p10, p11 = 1.0, 0.0, 0.0, 1e-4
     lvl = np.empty(n); slp = np.empty(n); band = np.empty(n); slpsd = np.empty(n)
@@ -106,9 +103,7 @@ def robust_kalman(df: pd.DataFrame, sigma: pd.Series, cfg: dict) -> dict:
         if i > 0:
             a, b = m0 + m1, m1
             q00 = p00 + p01 + p10 + p11 + Ql
-            q01 = p01 + p11
-            q10 = p10 + p11
-            q11 = p11 + Qs
+            q01, q10, q11 = p01 + p11, p10 + p11, p11 + Qs
             m0, m1, p00, p01, p10, p11 = a, b, q00, q01, q10, q11
         R = max((r * vol[i]) ** 2, 1e-10)
         Sn = p00 + R
@@ -119,17 +114,14 @@ def robust_kalman(df: pd.DataFrame, sigma: pd.Series, cfg: dict) -> dict:
         K0, K1 = p00 / Se, p10 / Se
         m0 += K0 * inn
         m1 += K1 * inn
-        a00 = p00 - K0 * p00
-        a01 = p01 - K0 * p01
-        a10 = p10 - K1 * p00
-        a11 = p11 - K1 * p01
+        a00, a01 = p00 - K0 * p00, p01 - K0 * p01
+        a10, a11 = p10 - K1 * p00, p11 - K1 * p01
         p00, p11 = max(a00, 1e-14), max(a11, 1e-16)
         p01 = p10 = 0.5 * (a01 + a10)
         nu[i], S[i], wt[i] = inn, Sn, w
         logL += -0.5 * (np.log(2 * np.pi * Sn) + d2)
         lvl[i], slp[i] = m0, m1
-        band[i] = 2 * np.sqrt(p00)
-        slpsd[i] = np.sqrt(p11)
+        band[i], slpsd[i] = 2 * np.sqrt(p00), np.sqrt(p11)
     return dict(lvl=lvl, slp=slp, band=band, slpsd=slpsd, nu=nu, S=S, w=wt, logL=float(logL))
 
 
@@ -141,9 +133,7 @@ def diagnostics(k: dict, sigma: pd.Series, burn: int = WARMUP) -> dict:
     if m < 40:
         return dict(nis=np.nan, coverage=np.nan, acf1=0.0, lbP=np.nan, inflation=1.0,
                     n=m, downweighted=0.0, cov_low=np.nan, cov_high=np.nan)
-    nis = float(np.mean(e ** 2))
     inside = np.abs(nu) <= 2 * np.sqrt(S)
-    cov = float(inside.mean() * 100)
     ec = e - e.mean()
     vr = float(ec @ ec)
     acf1 = float((ec[1:] @ ec[:-1]) / vr) if vr > 0 else 0.0
@@ -152,20 +142,20 @@ def diagnostics(k: dict, sigma: pd.Series, burn: int = WARMUP) -> dict:
         rho = float((ec[l:] @ ec[:-l]) / vr) if vr > 0 else 0.0
         Q += rho * rho / (m - l)
     Q *= m * (m + 2)
-    rho = float(np.clip(acf1, -0.9, 0.9))
-    infl = float(np.clip(np.sqrt((1 + rho) / (1 - rho)), 1.0, 3.0))
+    rho = float(np.clip(acf1, -0.95, 0.95))
+    infl = float(np.sqrt((1 + rho) / (1 - rho)))
     v = np.asarray(sigma, dtype=float)[burn:]
     q33, q66 = np.nanquantile(v, [1 / 3, 2 / 3])
     lo, hi = v <= q33, v >= q66
-    return dict(nis=nis, coverage=cov, acf1=acf1, lbP=float(chi2.sf(Q, 10)), inflation=infl, n=m,
+    return dict(nis=float(np.mean(e ** 2)), coverage=float(inside.mean() * 100),
+                acf1=acf1, lbP=float(chi2.sf(Q, 10)), inflation=infl, n=m,
                 downweighted=float(np.mean(k["w"][burn:] < 0.9) * 100),
                 cov_low=float(inside[lo].mean() * 100) if lo.any() else np.nan,
                 cov_high=float(inside[hi].mean() * 100) if hi.any() else np.nan)
 
 
 def adx_wilder(df: pd.DataFrame, n: int = 14) -> pd.Series:
-    up = df.h.diff()
-    dn = -df.l.diff()
+    up, dn = df.h.diff(), -df.l.diff()
     pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index)
     mdm = pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=df.index)
     a = atr_wilder(df, n).replace(0, np.nan)
@@ -175,26 +165,47 @@ def adx_wilder(df: pd.DataFrame, n: int = 14) -> pd.Series:
     return dx.ewm(alpha=1 / n, adjust=False).mean()
 
 
-def regime_layer(df: pd.DataFrame, k: dict, diag: dict, cfg: dict) -> pd.DataFrame:
-    W = int(cfg["pers_window"])
-    pos_slope = pd.Series((k["slp"] > 0).astype(float), index=df.index)
-    pers = pos_slope.rolling(W, min_periods=W).mean()
-    slow_slope = pd.Series(k["slp"], index=df.index).rolling(W, min_periods=W).mean()
+def layers(df: pd.DataFrame, k: dict, cfg: dict) -> pd.DataFrame:
+    idx = df.index
+    beta = pd.Series(k["slp"], index=idx)
+    up = (beta > 0).astype(float)
+    Wp, We = int(cfg["perm_window"]), int(cfg["exit_window"])
+    pers_slow = up.rolling(Wp, min_periods=Wp).mean()
+    pers_exit = up.rolling(We, min_periods=We).mean()
+    slow_slope = beta.rolling(We, min_periods=We).mean()
     sma200 = df.c.rolling(200).mean()
-    regime = (df.c > sma200) & (sma200 > sma200.shift(20))
-    t_eff = pd.Series(k["slp"] / np.maximum(k["slpsd"], 1e-12), index=df.index) / diag["inflation"]
-    return pd.DataFrame(dict(pers=pers, slow_slope=slow_slope, sma200=sma200,
-                             regime=regime.fillna(False), adx=adx_wilder(df), t_eff=t_eff,
+    regime = ((df.c > sma200) & (sma200 > sma200.shift(20))).fillna(False)
+    adx = adx_wilder(df)
+    perm = (pers_slow >= cfg["regime_pers"])
+    if cfg["regime_on"]:
+        perm = perm & regime
+    if cfg["adx_on"]:
+        perm = perm & (adx >= cfg["adx_min"])
+    pb_lo = min(cfg["pb_min"], cfg["pb_max"])
+    pb_hi = max(cfg["pb_min"], cfg["pb_max"])
+    peak_pb = df.c.rolling(int(cfg["pb_lookback"]), min_periods=2).max()
+    dd_pb = df.c / peak_pb - 1.0
+    in_band = (dd_pb <= -pb_lo) & (dd_pb >= -pb_hi)
+    resuming = df.c > df.c.shift(1)
+    return pd.DataFrame(dict(pers_slow=pers_slow, pers_exit=pers_exit, slow_slope=slow_slope,
+                             sma200=sma200, regime=regime, adx=adx, permission=perm.fillna(False),
+                             dd_pb=dd_pb, in_band=in_band.fillna(False),
+                             resuming=resuming.fillna(False),
                              slp=k["slp"], lvl=k["lvl"], band=k["band"]))
 
 
-def run_system(df: pd.DataFrame, R: pd.DataFrame, sigma: pd.Series, cfg: dict) -> dict:
-    c = df.c.values
+def run_system(df: pd.DataFrame, L: pd.DataFrame, cfg: dict) -> dict:
+    o, h, l, c = df.o.values, df.h.values, df.l.values, df.c.values
     n = len(df)
-    pers, slp, teff = R.pers.values, R.slp.values, R.t_eff.values
-    reg, adx = R.regime.values, R.adx.values
+    perm = L.permission.values
+    in_band = L.in_band.values
+    resuming = L.resuming.values
+    slp = L.slp.values
+    slow_slope = L.slow_slope.values
+    pers_exit = L.pers_exit.values
+    regime = L.regime.values
     atr = (atr_wilder(df) if cfg["trail_on"] else pd.Series(np.nan, index=df.index)).values
-    start = max(WARMUP, int(cfg["pers_window"]))
+    start = max(WARMUP, int(cfg["perm_window"]), int(cfg["exit_window"]))
     cost = cfg["commission"] + cfg["slippage"]
     pos = np.zeros(n, dtype=int)
     trades = []
@@ -202,17 +213,13 @@ def run_system(df: pd.DataFrame, R: pd.DataFrame, sigma: pd.Series, cfg: dict) -
     eI = 0; peak = 0.0; run = 0; weak = 0; tl = np.nan; stop_px = np.nan; cool = 0
 
     for i in range(start, n):
-        if not np.isfinite(pers[i]):
-            continue
-        reg_ok = (not cfg["regime_on"]) or bool(reg[i])
-        adx_ok = (not cfg["adx_on"]) or (np.isfinite(adx[i]) and adx[i] >= cfg["adx_min"])
         if not in_pos:
             if cool > 0:
                 cool -= 1
-            gate = (pers[i] >= cfg["entry_pers"] and slp[i] > cfg["slope_thr"]
-                    and teff[i] >= cfg["tstat_min"] and reg_ok and adx_ok)
+            gate = (bool(perm[i]) and bool(in_band[i]) and bool(resuming[i])
+                    and slp[i] > cfg["slope_thr"])
             run = run + 1 if gate else 0
-            if run >= cfg["confirm"] and cool == 0:
+            if run >= int(cfg["confirm"]) and cool == 0:
                 in_pos = True; eI = i; peak = c[i]; weak = 0
                 stop_px = c[i] * (1 - cfg["stop_pct"])
                 tl = (c[i] - cfg["trail_mult"] * atr[i]
@@ -225,32 +232,40 @@ def run_system(df: pd.DataFrame, R: pd.DataFrame, sigma: pd.Series, cfg: dict) -
         if cfg["trail_on"] and np.isfinite(atr[i]):
             cand = peak - cfg["trail_mult"] * atr[i]
             tl = cand if not np.isfinite(tl) else max(tl, cand)
-        wcond = pers[i] < cfg["perm_pers"]
-        if cfg["regime_exit"]:
-            wcond = wcond or (cfg["regime_on"] and not bool(reg[i]))
+        wcond = (slow_slope[i] < 0) or (pers_exit[i] < cfg["exit_pers"])
+        if cfg["regime_exit"] and cfg["regime_on"]:
+            wcond = wcond or (not bool(regime[i]))
         weak = weak + 1 if wcond else 0
 
-        reason = None
-        if cfg["stop_on"] and c[i] <= stop_px:
-            reason = "stop_inicial"
-        elif cfg["dd_on"] and c[i] <= peak * (1 - cfg["dd_pct"]):
-            reason = "dd_maximo"
-        elif cfg["trail_on"] and np.isfinite(tl) and c[i] < tl:
-            reason = "trailing_atr"
-        elif weak >= cfg["exit_bars"]:
-            reason = "estructural"
+        reason, xp = None, c[i]
+        if cfg["stop_on"]:
+            trig = (l[i] <= stop_px) if cfg["stop_intrabar"] else (c[i] <= stop_px)
+            if trig:
+                reason = "stop_inicial"
+                xp = (min(stop_px, o[i]) if cfg["stop_intrabar"] else c[i])
+        if reason is None and cfg["dd_on"] and c[i] <= peak * (1 - cfg["dd_pct"]):
+            reason, xp = "dd_maximo", c[i]
+        if reason is None and cfg["trail_on"] and np.isfinite(tl) and c[i] < tl:
+            reason, xp = "trailing_atr", c[i]
+        if reason is None and weak >= int(cfg["exit_bars"]):
+            reason, xp = "estructural", c[i]
         if reason:
-            trades.append(_mk(df, eI, i, peak, False, reason, cost, cfg))
+            trades.append(_mk(df, eI, i, peak, False, reason, cost, cfg, xp))
             pos[i] = 0
             in_pos = False; run = 0; weak = 0; cool = int(cfg["cooldown"])
 
     if in_pos:
-        trades.append(_mk(df, eI, n - 1, peak, True, "abierta", cost, cfg))
-    return dict(trades=trades, episodes=_episodes(df, trades, cfg), pos=pos, start=start)
+        trades.append(_mk(df, eI, n - 1, peak, True, "abierta", cost, cfg, c[n - 1]))
+    flat_since = None
+    if trades and not trades[-1]["open"]:
+        flat_since = trades[-1]["exit"]
+    return dict(trades=trades, episodes=_episodes(df, trades, cfg), pos=pos, start=start,
+                flat_since=flat_since, permission_now=bool(perm[-1]))
 
 
-def _mk(df, eI, xI, peak, is_open, reason, cost, cfg):
-    ep, xp = float(df.c.iloc[eI]), float(df.c.iloc[xI])
+def _mk(df, eI, xI, peak, is_open, reason, cost, cfg, xp):
+    ep = float(df.c.iloc[eI])
+    xp = float(xp)
     gross = xp / ep - 1
     net = (xp * (1 - cost)) / (ep * (1 + cost)) - 1
     dur = int((df.index[xI] - df.index[eI]).days)
@@ -260,6 +275,14 @@ def _mk(df, eI, xI, peak, is_open, reason, cost, cfg):
                 giveback=100 * (peak - xp) / peak if peak > 0 else 0.0,
                 open=is_open, reason=reason,
                 early=(dur <= cfg["early_window"] and gross < 0))
+
+
+def _capture(entry_px, peak, end_px):
+    run_up = peak / entry_px - 1
+    if run_up < 0.05:
+        return np.nan
+    realized = end_px / entry_px - 1
+    return float(np.clip(100 * realized / run_up, -300.0, 100.0))
 
 
 def _episodes(df, trades, cfg):
@@ -283,14 +306,11 @@ def _episodes(df, trades, cfg):
         for t in g:
             eq *= (1 + t["net"] / 100)
         end_ts = last["exit"] if last["exit"] is not None else df.index[-1]
-        run_up = peak / first["ep"] - 1
-        realized = last["xp"] / first["ep"] - 1
-        capture = (np.log1p(max(realized, -0.99)) / np.log1p(run_up)) if run_up > 0.01 else np.nan
         out.append(dict(start=first["entry"], end=last["exit"], attempts=len(g),
                         dur=int((end_ts - first["entry"]).days), net=100 * (eq - 1),
                         peak=peak, end_px=last["xp"],
                         giveback=100 * (peak - last["xp"]) / peak if peak > 0 else 0.0,
-                        capture=100 * capture if np.isfinite(capture) else np.nan,
+                        capture=_capture(first["ep"], peak, last["xp"]),
                         open=last["open"]))
     return out
 
@@ -301,8 +321,7 @@ def km_hazard(trades: list, horizon_months: int = 12) -> dict:
         return dict(months=list(range(1, horizon_months + 1)), survival=[1.0] * horizon_months,
                     hazard=[0.0] * horizon_months, p180_given30=np.nan, n=0, censored=0)
     times = sorted({d for d, _ in obs})
-    at_risk = len(obs)
-    S, surv = 1.0, {}
+    at_risk, S, surv = len(obs), 1.0, {}
     for t in times:
         d = sum(1 for dd, ev in obs if dd == t and ev == 1)
         cen = sum(1 for dd, ev in obs if dd == t and ev == 0)
@@ -333,22 +352,25 @@ def km_hazard(trades: list, horizon_months: int = 12) -> dict:
                 n=len(obs), censored=sum(1 for _, ev in obs if ev == 0))
 
 
-def signal_metrics(trades, episodes, km) -> dict:
+def signal_metrics(trades, episodes, km, L, start) -> dict:
     cl = [t for t in trades if not t["open"]]
     ep_cl = [e for e in episodes if not e["open"]]
     durs = sorted(t["dur"] for t in cl)
+    caps = [e["capture"] for e in ep_cl if np.isfinite(e["capture"])]
     return dict(
         attempts=len(trades), episodes=len(episodes),
         attempts_per_episode=(len(trades) / len(episodes)) if episodes else 0.0,
         win_rate=100 * sum(t["net"] > 0 for t in cl) / len(cl) if cl else 0.0,
         early_rate=100 * sum(t["early"] for t in cl) / len(cl) if cl else 0.0,
         median_dur=durs[len(durs) // 2] if durs else 0,
+        avg_loss=float(np.mean([t["net"] for t in cl if t["net"] <= 0])) if any(t["net"] <= 0 for t in cl) else 0.0,
         giveback=float(np.mean([t["giveback"] for t in cl])) if cl else 0.0,
         ep_win=100 * sum(e["net"] > 0 for e in ep_cl) / len(ep_cl) if ep_cl else 0.0,
         ep_median_dur=int(np.median([e["dur"] for e in ep_cl])) if ep_cl else 0,
         ep_giveback=float(np.mean([e["giveback"] for e in ep_cl])) if ep_cl else 0.0,
-        ep_capture=float(np.nanmean([e["capture"] for e in ep_cl])) if ep_cl else np.nan,
+        ep_capture=float(np.median(caps)) if caps else np.nan,
         p180_given30=km["p180_given30"], censored=km["censored"],
+        permission_pct=100 * float(L.permission.values[start:].mean()),
     )
 
 
@@ -370,8 +392,7 @@ def perf_stats(eq: np.ndarray, dates, pos: np.ndarray) -> dict:
 
 
 def benchmarks(df: pd.DataFrame, start: int, cost: float) -> pd.DataFrame:
-    sma200 = df.c.rolling(200).mean()
-    sma210 = df.c.rolling(210).mean()
+    sma200, sma210 = df.c.rolling(200).mean(), df.c.rolling(210).mean()
     mom = df.c / df.c.shift(252) - 1
     d = df.iloc[start:]
     c = d.c.values
@@ -381,19 +402,15 @@ def benchmarks(df: pd.DataFrame, start: int, cost: float) -> pd.DataFrame:
         ("Timing SMA 10M", (d.c > sma210.iloc[start:]).fillna(False).astype(int).values),
         ("TSMOM 12M", (mom.iloc[start:] > 0).fillna(False).astype(int).values),
     ]
-    rows = []
-    for name, p in specs:
-        eq = equity_from_pos(p, c, cost)
-        rows.append(dict(name=name, **perf_stats(eq, d.index, p)))
-    return pd.DataFrame(rows)
+    return pd.DataFrame([dict(name=n, **perf_stats(equity_from_pos(p, c, cost), d.index, p))
+                         for n, p in specs])
 
 
 def mle_reference(df: pd.DataFrame, sigma: pd.Series, cfg: dict, n_starts: int = 4) -> dict:
     from scipy.optimize import minimize
     sub = df.iloc[WARMUP:]
     sv = pd.Series(np.asarray(sigma, dtype=float)[WARMUP:], index=sub.index)
-    base = dict(cfg)
-    base["robust_dof"] = 0.0
+    base = dict(cfg); base["robust_dof"] = 0.0
 
     def negll(lp):
         qm, qb, rr = np.exp(lp)
@@ -404,10 +421,9 @@ def mle_reference(df: pd.DataFrame, sigma: pd.Series, cfg: dict, n_starts: int =
         c = dict(base); c.update(q_mu=qm, q_beta=qb, r=rr)
         return -robust_kalman(sub, sv, c)["logL"]
 
-    starts = [(0.006, 0.0006, 1.0), (0.015, 0.0015, 0.6),
-              (0.025, 0.0023, 0.4), (0.003, 0.0002, 1.6)][:n_starts]
     best = None
-    for s in starts:
+    for s in [(0.006, 0.0006, 1.0), (0.015, 0.0015, 0.6),
+              (0.025, 0.0023, 0.4), (0.003, 0.0002, 1.6)][:n_starts]:
         res = minimize(negll, np.log(s), method="Nelder-Mead",
                        options=dict(maxiter=500, xatol=1e-5, fatol=1e-6))
         if best is None or res.fun < best.fun:
